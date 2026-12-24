@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily archive of user service output
+[Timer]
+OnCalendar=*-*-* 00:20
+Persistent=true
+RandomizedDelaySec=15m
+[Install]
+WantedBy=timers.target

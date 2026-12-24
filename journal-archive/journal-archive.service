@@ -1,0 +1,7 @@
+[Unit]
+Description=Archive the output of your own user services before the journal rotates
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStart=%h/.local/bin/journal-archive
