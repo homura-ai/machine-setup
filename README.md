@@ -11,6 +11,7 @@ agents on it. Each piece stands alone.
 | `spawn-cap/` | Limits concurrent agent runs per thread subtree through a Claude Code or Codex hook. |
 | `t3-load-build/` | Loads a staged T3 Code build and rolls back if startup or a configured wake message fails. |
 | `worktrees/` | Creates reflinked Git worktrees and reaps stale clean checkouts. |
+| `journal-archive/` | Keeps the output of your own user services after the journal rotates. |
 | `gnome/` | Example GNOME preferences in dconf format. |
 
 ## Move to a new machine
@@ -68,6 +69,7 @@ migration from these scripts has yet to be verified.
 python3 -m unittest test_setup                                   # 6: dry run runs no tools, configure.py, rsync excludes, verify-repo
 (cd t3-load-build && python3 -m unittest test_load)               # 9
 (cd spawn-cap && python3 -m unittest test_spawn_cap)              # 22
+(cd journal-archive && python3 -m unittest test_journal_archive)  # 2
 bash setup-new-machine.sh --dry-run --host example.invalid       # prints every command, runs none
 ```
 

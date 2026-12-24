@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Keep what your own systemd user services print, after the journal has rotated it away.
+
+journal-archive [--dir DIR] [--exclude UNIT ...]
+
+For every finished day the journal still has and DIR does not, writes
+DIR/YYYY-MM-DD.jsonl.gz: one {"at", "unit", "priority", "message"} per line. It keeps
+the output of services whose unit file is in ~/.config/systemd/user, and systemd's own
+warnings and errors about them (failed starts, timeouts).
+"""
+import argparse
+import datetime as dt
+import gzip
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+UNITS = Path.home() / ".config/systemd/user"
+STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+FIELDS = "MESSAGE,PRIORITY,_SYSTEMD_USER_UNIT,USER_UNIT"
+WARNING = 4
+
+
+def journal(*args):
+    command = ["journalctl", "--user", "--quiet", "--no-pager", "--all", "--output=json", f"--output-fields={FIELDS}", *args]
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+        yield from map(json.loads, process.stdout)
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command)
+
+
+def when(entry):
+    return dt.datetime.fromtimestamp(int(entry["__REALTIME_TIMESTAMP"]) / 1e6).astimezone()
+
+
+def text(message):
+    # journalctl prints a message that is not valid UTF-8 as a list of bytes.
+    return bytes(message).decode(errors="replace") if isinstance(message, list) else message or ""
+
+
+def kept(entry, exclude, units=UNITS):
+    """The entry's unit if the archive keeps the entry, else None."""
+    unit = entry.get("USER_UNIT")
+    if unit:  # systemd talking about the unit
+        if int(entry.get("PRIORITY") or 6) > WARNING:
+            return None
+    else:
+        unit = entry.get("_SYSTEMD_USER_UNIT") or ""
+    if not unit.endswith(".service") or unit in exclude:
+        return None
+    name, at, _ = unit.partition("@")
+    return unit if (units / (f"{name}@.service" if at else unit)).exists() else None
+
+
+def archive(day, folder, exclude):
+    target = folder / f"{day}.jsonl.gz"
+    partial = target.with_suffix(".tmp")
+    count = 0
+    with gzip.open(partial, "wt", encoding="utf-8") as out:
+        for entry in journal(f"--since={day} 00:00:00", f"--until={day + dt.timedelta(days=1)} 00:00:00"):
+            unit = kept(entry, exclude)
+            if unit:
+                line = {"at": when(entry).isoformat(timespec="milliseconds"), "unit": unit,
+                        "priority": int(entry.get("PRIORITY") or 6), "message": text(entry.get("MESSAGE"))}
+                out.write(json.dumps(line, ensure_ascii=False) + "\n")
+                count += 1
+    partial.replace(target)
+    print(f"{target}: {count} lines, {target.stat().st_size} bytes")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--dir", type=Path, default=STATE / "journal-archive")
+    parser.add_argument("--exclude", action="append", default=[], metavar="UNIT")
+    args = parser.parse_args()
+    os.umask(0o077)
+    args.dir.mkdir(parents=True, exist_ok=True)
+    first = next(journal("--lines=+1"), None)
+    if not first:
+        sys.exit("the user journal is empty")
+    day, today = when(first).date(), dt.date.today()
+    while day < today:
+        if not (args.dir / f"{day}.jsonl.gz").exists():
+            archive(day, args.dir, args.exclude)
+        day += dt.timedelta(days=1)
+
+
+if __name__ == "__main__":
+    main()
