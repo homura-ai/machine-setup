@@ -24,7 +24,7 @@ WARNING = 4
 
 
 def journal(*args):
-    command = ["journalctl", "--user", "--quiet", "--no-pager", "--output=json", f"--output-fields={FIELDS}", *args]
+    command = ["journalctl", "--user", "--quiet", "--no-pager", "--all", "--output=json", f"--output-fields={FIELDS}", *args]
     with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
         yield from map(json.loads, process.stdout)
     if process.returncode:
