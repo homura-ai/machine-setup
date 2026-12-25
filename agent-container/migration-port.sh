@@ -8,7 +8,7 @@ case ${2:-} in
     open)
         sudo incus config device add "$name" migrate proxy "listen=tcp:0.0.0.0:$port" connect=tcp:127.0.0.1:22
         sudo firewall-cmd --add-port="$port/tcp"
-        echo "Port $port stays open, also after a reboot, until: $0 $name close" ;;
+        echo "Port $port stays open, also after a reboot, until: $0 $name close $port" ;;
     close)
         sudo incus config device remove "$name" migrate
         sudo firewall-cmd --remove-port="$port/tcp" ;;
