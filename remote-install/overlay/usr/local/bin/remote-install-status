@@ -1,0 +1,35 @@
+#!/bin/bash
+# Status screen of the live USB, opened in a terminal at login.
+if [[ ${1:-} == --launch ]]; then
+  grep -qw rd.live.image /proc/cmdline || exit 0
+  exec ptyxis --new-window -x /usr/local/bin/remote-install-status
+fi
+while :; do
+  addr=$(ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([^ ]*\).*/\1/p')
+  clear
+  cat <<TXT
+  Remote install USB                                  $(date '+%H:%M:%S')
+  ------------------------------------------------------------------
+  Network : $([[ -n $addr ]] && echo "connected: $addr, $(hostname).local" || echo "NOT CONNECTED")
+  SSH     : $(systemctl is-active sshd)
+TXT
+  systemctl cat remote-install-tunnel.service >/dev/null 2>&1 &&
+    echo "  Tunnel  : $(systemctl is-active remote-install-tunnel)"
+  cat <<TXT
+
+  What you do here:
+   1. If the network is not connected: press [w] and pick your Wi-Fi,
+      or plug in a phone and turn on USB tethering.
+   2. Unplug every other USB disk. Keep this stick in.
+   3. Tell your agent this machine is up, and confirm the disk to erase.
+   4. When boxes pop up here, type the disk encryption passphrase and
+      then the login password.
+
+  Keys: [w] Wi-Fi settings   [s] shell
+TXT
+  read -r -s -n1 -t 5 k || k=
+  case $k in
+    w) gnome-control-center wifi >/dev/null 2>&1 & ;;
+    s) echo "Type 'exit' to return."; bash -l ;;
+  esac
+done

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Remote install status
+Exec=/usr/local/bin/remote-install-status --launch
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

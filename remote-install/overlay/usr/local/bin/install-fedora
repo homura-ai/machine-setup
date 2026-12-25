@@ -1,0 +1,369 @@
+#!/bin/bash
+# Install Fedora Workstation (a copy of this live image) onto the internal disk, with
+# everything but /boot encrypted. Run as root on the live USB.
+#
+#   install-fedora --check
+#       Identify the target disk. Changes nothing.
+#   install-fedora --install --expect-serial SERIAL
+#       WIPES that disk and installs. Dialogs on the machine's own screen ask for the
+#       encryption passphrase and the login password.
+#
+# Tests only: --passphrase-file FILE --password-hash-file FILE replace the dialogs.
+#
+# Safety, enforced here:
+#   * the target is the ONLY internal disk (NVMe or SATA, not removable, not hotplug) within
+#     the size range in install.conf, and its serial must equal --expect-serial;
+#   * any other disk present, except the boot stick, means refusal (exit 3).
+set -Eeuo pipefail
+
+LOG=/var/log/remote-install.log
+T=/mnt/remote-install-target
+CONF=/etc/remote-install/install.conf
+MAPPER=remote-install-root
+
+# A private mount namespace, so no other service can keep the new disk busy.
+if [[ -z ${RI_NAMESPACE:-} && $(id -u) == 0 ]]; then
+  RI_NAMESPACE=1 exec unshare --mount --propagation private "$0" "$@"
+fi
+
+MODE="" EXPECT_SERIAL="" PWFILE="" PHRASEFILE=""
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --check|--install) MODE=${1#--} ;;
+    --expect-serial) EXPECT_SERIAL=$2; shift ;;
+    --password-hash-file) PWFILE=$2; shift ;;
+    --passphrase-file) PHRASEFILE=$2; shift ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+[[ -n $MODE ]] || { sed -n '2,18p' "$0"; exit 2; }
+[[ $(id -u) == 0 ]] || { echo "run as root (sudo)" >&2; exit 2; }
+grep -qw rd.live.image /proc/cmdline || { echo "refusing: not running on the live USB" >&2; exit 2; }
+conf() { sed -n "s/^$1=//p" "$CONF"; }
+USERNAME=$(conf NEW_USER) FULLNAME=$(conf NEW_FULLNAME) HOSTNAME_NEW=$(conf NEW_HOSTNAME)
+KERNEL_ARGS=$(conf KERNEL_ARGS)
+MIN_BYTES=$(($(conf DISK_MIN_GB) * 1000000000)) MAX_BYTES=$(($(conf DISK_MAX_GB) * 1000000000))
+[[ -n $USERNAME && -n $HOSTNAME_NEW ]] || { echo "incomplete $CONF" >&2; exit 2; }
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+step() { echo; echo "=== $(date +%T) $*"; }
+
+# ---------------------------------------------------------------- disk selection
+boot_disk() {   # whole-disk device holding the live medium
+  local src="" label
+  src=$(findmnt -n -o SOURCE /run/initramfs/live 2>/dev/null || true)
+  if [[ -z $src ]]; then
+    label=$(sed -n 's/.*root=live:CDLABEL=\([^ ]*\).*/\1/p' /proc/cmdline)
+    [[ -n $label ]] && src=$(blkid -L "$label" 2>/dev/null || true)
+  fi
+  [[ -n $src ]] || return 0
+  local pk; pk=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)
+  if [[ -n $pk ]]; then echo "/dev/$pk"; else echo "$src"; fi
+}
+
+select_target() {   # prints shell assignments TARGET= MODEL= SERIAL= SIZE=; exit 3/4 on refusal
+  local boot; boot=$(boot_disk)
+  python3 -I - "$boot" "$MIN_BYTES" "$MAX_BYTES" <<'PY'
+import json, shlex, subprocess, sys
+boot, lo, hi = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+out = subprocess.check_output(["lsblk", "-J", "-b", "-d", "-o",
+      "NAME,PATH,TYPE,TRAN,RM,HOTPLUG,SIZE,MODEL,SERIAL,RO"])
+def b(v): return v in (True, 1, "1", "true")
+disks = [d for d in json.loads(out)["blockdevices"]
+         if d["type"] == "disk" and not d["name"].startswith(("zram", "loop", "sr", "ram"))
+         and int(d["size"] or 0) > 0]
+print("# disks seen:", file=sys.stderr)
+for d in disks:
+    tag = "BOOT-MEDIUM" if d["path"] == boot else ""
+    print(f"#   {d['path']:<14} tran={d['tran'] or '-':<5} rm={int(b(d['rm']))} hotplug={int(b(d['hotplug']))} "
+          f"size={int(d['size'])/1e9:7.1f}GB model={(d['model'] or '').strip()!r} serial={(d['serial'] or '').strip()!r} {tag}",
+          file=sys.stderr)
+cand = [d for d in disks if d["path"] != boot and d["tran"] in ("nvme", "sata") and not b(d["rm"])
+        and not b(d["hotplug"]) and lo <= int(d["size"]) <= hi]
+others = [d for d in disks if d["path"] != boot and d not in cand]
+if others:
+    print("REFUSED: other disks are attached. Ask the person to unplug them:", file=sys.stderr)
+    for d in others:
+        print(f"   {d['path']} model={(d['model'] or '').strip()!r} size={int(d['size'])/1e9:.1f}GB tran={d['tran']}", file=sys.stderr)
+    sys.exit(3)
+if len(cand) != 1:
+    print(f"REFUSED: expected exactly one internal disk of {lo/1e9:.0f}-{hi/1e9:.0f} GB, found {len(cand)}.", file=sys.stderr)
+    sys.exit(4)
+d = cand[0]
+for k, v in (("TARGET", d["path"]), ("MODEL", (d["model"] or "").strip()),
+             ("SERIAL", (d["serial"] or "").strip()), ("SIZE", str(int(d["size"])))):
+    print(f"{k}={shlex.quote(v)}")
+PY
+}
+
+resolve_target() {
+  local sel; sel=$(select_target) || exit $?
+  eval "$sel"
+  [[ -n ${SERIAL:-} ]] || die "target has no serial number; cannot pin it"
+  if [[ $MODE != check ]]; then
+    [[ -n $EXPECT_SERIAL ]] || die "--expect-serial is required (run --check first)"
+    [[ $SERIAL == "$EXPECT_SERIAL" ]] || die "serial mismatch: target $TARGET has '$SERIAL', expected '$EXPECT_SERIAL'"
+  fi
+}
+
+part() { if [[ $TARGET =~ [0-9]$ ]]; then echo "${TARGET}p$1"; else echo "${TARGET}$1"; fi; }
+
+# ---------------------------------------------------------------- secrets
+ask_secret() {   # sets SECRET from a dialog on the live desktop. Args: TITLE TEXT MIN_LENGTH
+  local uid rt wl out p1 p2 i; uid=$(id -u liveuser); rt=/run/user/$uid
+  wl=$(cd "$rt" 2>/dev/null && ls -d wayland-? 2>/dev/null | head -1 || true)
+  local as=(sudo -u liveuser env XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY="${wl:-wayland-0}" DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS="unix:path=$rt/bus")
+  # Bring the desktop to the front, in case the login screen is showing.
+  i=$(loginctl list-sessions --no-legend | awk '$3 == "liveuser" && $4 == "seat0" {print $1; exit}')
+  [[ -z $i ]] || loginctl activate "$i" || true
+  for i in 1 2 3; do
+    echo ">>> Waiting for the person to fill in '$1' on the new machine's screen (attempt $i/3)..."
+    out=$("${as[@]}" zenity --forms --timeout=900 --title="$1" --text="$2" \
+          --add-password="Type it" --add-password="Repeat it" --separator=$'\x1f' 2>/dev/null) || continue
+    p1=${out%%$'\x1f'*}; p2=${out#*$'\x1f'}
+    if [[ ${#p1} -ge $3 && $p1 == "$p2" ]]; then SECRET=$p1; return 0; fi
+    "${as[@]}" zenity --error --timeout=60 --text="They did not match, or were shorter than $3 characters. Try again." 2>/dev/null || true
+  done
+  return 1
+}
+
+# ---------------------------------------------------------------- base image
+BASE="" BASE_MOUNTED=""
+find_base() {
+  if mountpoint -q /run/rootfsbase && [[ -d /run/rootfsbase/etc/remote-install ]]; then BASE=/run/rootfsbase; return; fi
+  local img=/run/initramfs/live/LiveOS/squashfs.img
+  [[ -f $img ]] || die "cannot find the live image (no /run/rootfsbase, no $img)"
+  mkdir -p /mnt/remote-install-base
+  mountpoint -q /mnt/remote-install-base || mount -o ro,loop "$img" /mnt/remote-install-base
+  BASE=/mnt/remote-install-base BASE_MOUNTED=1
+  [[ -d $BASE/etc/remote-install ]] || die "$img was not made by build.sh"
+}
+
+cleanup_mounts() {
+  set +e
+  if mountpoint -q "$T"; then sync; umount -R "$T"; fi
+  [[ -e /dev/mapper/$MAPPER ]] && cryptsetup close "$MAPPER"
+  [[ -n $BASE_MOUNTED ]] && umount /mnt/remote-install-base 2>/dev/null
+  [[ -n ${OLD_ENFORCE:-} ]] && setenforce "$OLD_ENFORCE" 2>/dev/null
+}
+
+# ---------------------------------------------------------------- install
+do_install() {
+  exec > >(tee -a "$LOG") 2>&1
+  step "Target: $TARGET  model='$MODEL'  serial='$SERIAL'  size=$((SIZE/1000000000)) GB"
+  local PHRASE
+  if [[ -n $PHRASEFILE ]]; then PHRASE=$(<"$PHRASEFILE"); else
+    ask_secret "Disk encryption passphrase" "You type this at every start of the computer. It cannot be recovered if you lose it." 8 \
+      || die "no passphrase entered; nothing was changed"
+    PHRASE=$SECRET
+  fi
+  [[ -n $PHRASE ]] || die "empty passphrase; nothing was changed"
+  if [[ -n $PWFILE ]]; then
+    HASH=$(head -1 "$PWFILE"); [[ $HASH == \$6\$* || $HASH == \$y\$* ]] || die "password hash file must hold a crypt hash"
+  else
+    ask_secret "Login password" "The password for user '$USERNAME' on the new system." 1 || die "no password entered; nothing was changed"
+    HASH=$(printf '%s\n' "$SECRET" | openssl passwd -6 -stdin)
+  fi
+  unset SECRET
+  local keys=/etc/ssh/authorized_keys.d/liveuser
+  [[ -s $keys ]] || die "$keys missing"
+  find_base
+
+  OLD_ENFORCE=$(getenforce 2>/dev/null | sed 's/Enforcing/1/;s/Permissive/0/;s/Disabled//')
+  [[ -n $OLD_ENFORCE ]] && setenforce 0
+  trap cleanup_mounts EXIT
+
+  step "Releasing anything that uses $TARGET"
+  if mountpoint -q "$T"; then umount -R "$T"; fi
+  if [[ -e /dev/mapper/$MAPPER ]]; then cryptsetup close "$MAPPER"; fi
+  local p
+  for p in $(lsblk -nrpo NAME "$TARGET" | tail -n +2); do
+    swapoff "$p" 2>/dev/null || true
+    findmnt -rno TARGET -S "$p" | while read -r mp; do umount "$mp"; done
+  done
+  local sb=/sys/block/$(basename "$TARGET")
+  if compgen -G "$sb/*/holders/*" >/dev/null || compgen -G "$sb/holders/*" >/dev/null; then
+    lsblk "$TARGET"
+    die "partitions of $TARGET are held by device-mapper/RAID (LUKS/LVM open?). Close them first (dmsetup ls)."
+  fi
+
+  step "Partitioning $TARGET (GPT: 600M ESP, 2G /boot, rest encrypted btrfs)"
+  for p in $(lsblk -nrpo NAME "$TARGET" | tail -n +2); do wipefs -q -a "$p" || true; done
+  wipefs -q -a "$TARGET"
+  sfdisk -q --wipe always --wipe-partitions always "$TARGET" <<EOF
+label: gpt
+size=600MiB, type=uefi, name="EFI System Partition"
+size=2GiB, type=linux, name="boot"
+type=linux, name="fedora"
+EOF
+  udevadm settle; partprobe "$TARGET" 2>/dev/null || true; udevadm settle
+  local P1 P2 P3; P1=$(part 1) P2=$(part 2) P3=$(part 3)
+  for p in "$P1" "$P2" "$P3"; do [[ -b $p ]] || die "partition $p did not appear"; done
+
+  step "Encrypting $P3"
+  printf '%s' "$PHRASE" | cryptsetup luksFormat -q --type luks2 --label fedora-luks --key-file - "$P3"
+  printf '%s' "$PHRASE" | cryptsetup open --key-file - "$P3" "$MAPPER"
+  unset PHRASE
+  local ROOTDEV=/dev/mapper/$MAPPER U_LUKS; U_LUKS=$(cryptsetup luksUUID "$P3")
+
+  step "Creating filesystems"
+  mkfs.vfat -F 32 -n EFI "$P1" >/dev/null
+  mkfs.ext4 -F -q -L boot "$P2"
+  mkfs.btrfs -f -q -L fedora "$ROOTDEV"
+  mkdir -p "$T"
+  mount "$ROOTDEV" "$T"; btrfs -q subvolume create "$T/root"; btrfs -q subvolume create "$T/home"; umount "$T"
+  mount -o subvol=root,compress=zstd:1 "$ROOTDEV" "$T"
+  mkdir -p "$T/home" "$T/boot"
+  mount -o subvol=home,compress=zstd:1 "$ROOTDEV" "$T/home"
+  mount "$P2" "$T/boot"; mkdir -p "$T/boot/efi"
+  mount -o umask=0077,shortname=winnt "$P1" "$T/boot/efi"
+
+  step "Copying the system from $BASE (several minutes)"
+  rsync -aAXH --numeric-ids \
+    --exclude='/boot/*' --exclude='/dev/*' --exclude='/proc/*' --exclude='/sys/*' \
+    --exclude='/run/*' --exclude='/tmp/*' --exclude='/home/*' "$BASE/" "$T/"
+  mkdir -p "$T/boot/grub2"
+  cp -a "$BASE/boot/grub2/fonts" "$T/boot/grub2/"
+  cp -r --no-preserve=all "$BASE/boot/efi/EFI" "$T/boot/efi/"
+
+  local U_ESP U_BOOT U_ROOT KVER
+  U_ESP=$(blkid -s UUID -o value "$P1"); U_BOOT=$(blkid -s UUID -o value "$P2"); U_ROOT=$(blkid -s UUID -o value "$ROOTDEV")
+  KVER=$(ls "$T/usr/lib/modules" | grep -v -e '^build$' | sort -V | tail -1)
+  [[ -f $T/usr/lib/modules/$KVER/vmlinuz ]] || die "no kernel in image"
+
+  step "Configuring (fstab, cmdline, hostname, locale, user)"
+  cat > "$T/etc/fstab" <<EOF
+UUID=$U_ROOT  /          btrfs  subvol=root,compress=zstd:1  0 0
+UUID=$U_BOOT  /boot      ext4   defaults                     1 2
+UUID=$U_ESP   /boot/efi  vfat   umask=0077,shortname=winnt   0 2
+UUID=$U_ROOT  /home      btrfs  subvol=home,compress=zstd:1  0 0
+EOF
+  echo "luks-$U_LUKS UUID=$U_LUKS none discard,x-initrd.attach" > "$T/etc/crypttab"; chmod 600 "$T/etc/crypttab"
+  local ARGS="rd.luks.uuid=luks-$U_LUKS${KERNEL_ARGS:+ $KERNEL_ARGS}"
+  echo "root=UUID=$U_ROOT ro rootflags=subvol=root rhgb quiet $ARGS" > "$T/etc/kernel/cmdline"
+  sed -i "s|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX=\"$ARGS\"|" "$T/etc/default/grub"
+  grep -q '^GRUB_CMDLINE_LINUX=' "$T/etc/default/grub" || echo "GRUB_CMDLINE_LINUX=\"$ARGS\"" >> "$T/etc/default/grub"
+  rm -f "$T/etc/machine-id"; systemd-machine-id-setup --root="$T" >/dev/null
+  echo "$HOSTNAME_NEW" > "$T/etc/hostname"
+  ln -sfn "../usr/share/zoneinfo/$(conf TIMEZONE)" "$T/etc/localtime"
+  echo "LANG=$(conf LOCALE)" > "$T/etc/locale.conf"
+  echo "KEYMAP=$(conf KEYMAP)" > "$T/etc/vconsole.conf"
+
+  # live-only pieces must not survive on the installed system
+  rm -f "$T/etc/xdg/autostart/remote-install-status.desktop" \
+        "$T/etc/udev/rules.d/90-remote-install-usb-ro.rules" \
+        "$T/usr/local/bin/remote-install-status" \
+        "$T/usr/local/bin/install-fedora" \
+        "$T/var/lib/livesys/livesys-session-extra" \
+        "$T/etc/ssh/authorized_keys.d/liveuser" \
+        "$T"/etc/ssh/ssh_host_*
+  systemctl --root="$T" disable livesys.service livesys-late.service >/dev/null 2>&1 || true
+  systemctl --root="$T" enable sshd.service >/dev/null
+  if [[ -d $T/etc/remote-install/tunnel ]]; then systemctl --root="$T" enable remote-install-tunnel.service >/dev/null; fi
+
+  # Wi-Fi profiles from the live session, so the installed system comes back online
+  for p in /etc/NetworkManager/system-connections/*.nmconnection /run/NetworkManager/system-connections/*.nmconnection; do
+    [[ -f $p ]] && install -m 600 "$p" "$T/etc/NetworkManager/system-connections/"
+  done
+
+  local d
+  for d in dev proc sys run; do mount --rbind "/$d" "$T/$d"; mount --make-rslave "$T/$d"; done
+  mount -t tmpfs tmpfs "$T/tmp"
+
+  chroot "$T" useradd -m -G wheel -c "$FULLNAME" "$USERNAME"
+  printf '%s:%s\n' "$USERNAME" "$HASH" | chroot "$T" chpasswd -e
+  local H=$T/home/$USERNAME uidgid; uidgid=$(chroot "$T" id -u "$USERNAME"):$(chroot "$T" id -g "$USERNAME")
+  install -d -m 700 "$H/.ssh" "$H/.config"
+  install -m 600 "$keys" "$H/.ssh/authorized_keys"
+  : > "$H/.config/gnome-initial-setup-done"
+  chown -R "$uidgid" "$H/.ssh" "$H/.config"
+  # Temporary, so the agent can finish the setup. TASK.md's last step deletes it.
+  echo "$USERNAME ALL=(ALL) NOPASSWD: ALL" > "$T/etc/sudoers.d/90-setup"
+  chmod 440 "$T/etc/sudoers.d/90-setup"
+
+  step "Kernel $KVER: initramfs + boot entry"
+  echo 'hostonly="no"' > "$T/etc/dracut.conf.d/90-remote-install-generic.conf"
+  rm -rf "$T/boot/loader/entries"; mkdir -p "$T/boot/loader/entries"
+  chroot "$T" kernel-install add "$KVER" "/usr/lib/modules/$KVER/vmlinuz"
+  rm -f "$T/etc/dracut.conf.d/90-remote-install-generic.conf"
+
+  step "Bootloader (shim + GRUB on the ESP)"
+  cat > "$T/boot/efi/EFI/fedora/grub.cfg" <<EOF
+search --no-floppy --root-dev-only --fs-uuid --set=dev $U_BOOT
+set prefix=(\$dev)/grub2
+export \$prefix
+configfile \$prefix/grub.cfg
+EOF
+  chroot "$T" grub2-editenv /boot/grub2/grubenv create
+  chroot "$T" grub2-mkconfig -o /boot/grub2/grub.cfg
+  if [[ -d /sys/firmware/efi ]]; then
+    local n
+    for n in $(efibootmgr | sed -n 's/^Boot\([0-9A-F]\{4\}\)\*\? Fedora\b.*/\1/p'); do efibootmgr -q -b "$n" -B; done
+    efibootmgr -q -c -d "$TARGET" -p 1 -L Fedora -l '\EFI\fedora\shimx64.efi'
+    efibootmgr | head -5
+  fi
+
+  step "SELinux labels"
+  chroot "$T" setfiles -F -e /proc -e /sys -e /dev -e /run -e /tmp -e /boot/efi \
+    /etc/selinux/targeted/contexts/files/file_contexts /
+
+  verify_target "$U_ROOT" "$U_LUKS"
+  cp "$LOG" "$T/var/log/remote-install.log" 2>/dev/null || true
+  step "Unmounting"
+  cleanup_mounts; trap - EXIT
+  cat <<EOF
+
+INSTALL OK on $TARGET ($MODEL, serial $SERIAL).
+Next: systemctl reboot. The person removes the USB stick when the screen goes dark, then
+types the encryption passphrase.
+EOF
+}
+
+verify_target() {
+  step "Verifying the installed system"
+  local ok=1 f n=0
+  pass() { echo "  ok   $1"; }
+  fail() { echo "  FAIL $1"; ok=0; }
+  if compgen -G "$T/boot/vmlinuz-[0-9]*" >/dev/null && compgen -G "$T/boot/initramfs-[0-9]*.img" >/dev/null
+    then pass "kernel + initramfs in /boot"; else fail "kernel + initramfs in /boot"; fi
+  for f in "$T"/boot/loader/entries/*.conf; do
+    [[ -f $f ]] || continue; n=$((n+1))
+    if grep -q "^options .*rd.luks.uuid=luks-$2" "$f" && grep -q "root=UUID=$1" "$f"
+      then pass "boot entry $(basename "$f") unlocks and mounts the root"; else fail "boot entry $(basename "$f")"; fi
+  done
+  [[ $n -gt 0 ]] || fail "no boot entries in /boot/loader/entries"
+  if [[ -n $KERNEL_ARGS ]]; then
+    grep -qF -- "$KERNEL_ARGS" "$T/etc/kernel/cmdline" && pass "extra kernel arguments" || fail "extra kernel arguments"
+  fi
+  cryptsetup isLuks "$(part 3)" && grep -q "UUID=$2 " "$T/etc/crypttab" && pass "root partition is encrypted" || fail "encryption"
+  for f in "$T"/boot/initramfs-[0-9]*.img; do
+    if grep -q bin/systemd-cryptsetup <<<"$(chroot "$T" lsinitrd "${f#"$T"}" 2>/dev/null)"
+      then pass "$(basename "$f") can unlock it"; else fail "$(basename "$f") lacks cryptsetup"; fi
+  done
+  grep -q blscfg "$T/boot/grub2/grub.cfg" && pass "grub.cfg uses BLS" || fail "grub.cfg"
+  if [[ -s $T/boot/efi/EFI/fedora/shimx64.efi && -s $T/boot/efi/EFI/fedora/grubx64.efi && -s $T/boot/efi/EFI/BOOT/BOOTX64.EFI ]] \
+     && grep -q "fs-uuid.*$(blkid -s UUID -o value "$(part 2)")" "$T/boot/efi/EFI/fedora/grub.cfg"
+    then pass "ESP: shim, grub, fallback loader, stub -> /boot"; else fail "ESP contents"; fi
+  systemctl --root="$T" is-enabled sshd >/dev/null 2>&1 && pass "sshd enabled" || fail "sshd not enabled"
+  if chroot "$T" id -nG "$USERNAME" 2>/dev/null | grep -qw wheel && chroot "$T" getent shadow "$USERNAME" | cut -d: -f2 | grep -q '^\$'
+    then pass "user $USERNAME: wheel, password set"; else fail "user $USERNAME"; fi
+  [[ -s $T/home/$USERNAME/.ssh/authorized_keys ]] && pass "authorized_keys for $USERNAME" || fail "authorized_keys"
+  grep -q '^PasswordAuthentication no' "$T/etc/ssh/sshd_config.d/10-remote-install.conf" && pass "sshd key-only" || fail "sshd config"
+  if [[ ! -e $T/etc/xdg/autostart/remote-install-status.desktop && ! -e $T/etc/udev/rules.d/90-remote-install-usb-ro.rules && ! -e $T/etc/ssh/ssh_host_ed25519_key ]]
+    then pass "no live-only files left"; else fail "live-only files remain"; fi
+  chroot "$T" findmnt --verify --tab-file /etc/fstab >/dev/null 2>&1 && pass "fstab verifies" || fail "fstab"
+  chroot "$T" grubby --info=ALL | grep -E '^(kernel|args)=' | sed 's/^/  /'
+  [[ $ok == 1 ]] || die "verification failed (see FAIL lines above); the disk is NOT ready to boot"
+}
+
+case $MODE in
+  check)
+    resolve_target
+    echo "TARGET=$TARGET"; echo "MODEL=$MODEL"; echo "SERIAL=$SERIAL"; echo "SIZE=$SIZE ($((SIZE/1000000000)) GB)"
+    lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINTS "$TARGET"
+    echo "Next: $0 --install --expect-serial '$SERIAL'"
+    ;;
+  install) resolve_target; do_install ;;
+esac
