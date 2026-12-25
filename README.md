@@ -40,44 +40,15 @@ Do not put personal data on it before then.
 
 ### Automate the OS install
 
-Boot the new machine from a USB stick that lets the agent in, and the agent does
-the install remotely. The agent stays on the old machine, where it is already
-signed in, so the stick holds no agent login.
+- **Fedora:** [`remote-install/`](remote-install/README.md) builds a live USB that lets the agent
+  install from the old machine over SSH. You boot it, connect it to the network, confirm the
+  disk to erase, and type the encryption passphrase and login password on the new machine. The
+  disk is encrypted, and step 2 above is done for you.
+- **Debian, for a machine only agents use:**
+  [agent-box-iso](https://github.com/homura-ai/agent-box-iso) builds an installer that runs by
+  itself. It does not encrypt the disk.
 
-What you do: boot the stick, connect it to the network (USB tethering from a
-phone needs no typing), confirm the disk to erase, and type the encryption
-passphrase on the new machine.
-
-**Fedora.** The agent remasters the official Workstation live ISO:
-
-- Verify the ISO's signature and checksum. Leave the signed boot files unchanged
-  so Secure Boot still works.
-- Start `sshd` at boot, key-only, with the old machine's public key. Generate
-  the live system's host key in advance and pin it on the old machine.
-- On the same network, connect directly. Otherwise the live system opens a
-  reverse SSH tunnel to a server you own, with a new key that can do nothing
-  else. Revoke that key afterwards.
-- Force USB disks read-only and refuse to install to them.
-- Show the connection status on the screen, and add any kernel parameters the
-  hardware needs.
-- Include the install script and a task file with its hard rules.
-
-The install script identifies the internal disk by model, serial, size and
-connection, never by name alone, and has a check mode that changes nothing. It
-sets up encrypted btrfs and asks for the passphrase on the new machine's own
-screen, so the agent never sees it. It creates the agreed user and does step 2
-above. Run it in `tmux`, so a dropped connection cannot kill it.
-
-**Debian, for a machine only agents use.**
-[agent-box-iso](https://github.com/homura-ai/agent-box-iso) builds an installer
-that runs by itself. It does not encrypt the disk.
-
-For either, the agent first tests the whole install in a virtual machine,
-including booting the result. It asks before writing the USB stick, naming the
-exact device, because that erases the stick. Put no passwords, Wi-Fi keys or
-agent logins on it, and treat a stick with a tunnel key as private.
-
-This repo does not include the Fedora ISO builder.
+The agent asks before writing a USB stick, naming the exact device, because that erases it.
 
 ### Rules for the agent
 
@@ -111,6 +82,7 @@ that would help other setups.
 
 | Tool | What it does |
 | --- | --- |
+| `remote-install/` | Builds a Fedora live USB that an agent on another machine installs from over SSH, with disk encryption. |
 | `setup-new-machine.sh` | Prepares a Fedora workstation from an existing one over SSH. |
 | `agent-container/` | Isolates agents in a system container on a machine you also use yourself, and moves an existing agent home into it. |
 | `killall/` | Points to the standalone agents-killall tool and documents its config. |

@@ -1,0 +1,3 @@
+# The live image boots as a "first boot", so systemd applies presets, and Fedora
+# Workstation's presets disable sshd.
+enable sshd.service

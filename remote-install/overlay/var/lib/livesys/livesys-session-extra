@@ -1,0 +1,16 @@
+# Sourced by livesys-main at the end of live-session setup (root, live boot only).
+echo 'liveuser ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/90-remote-install-live
+chmod 440 /etc/sudoers.d/90-remote-install-live
+restorecon /etc/sudoers.d/90-remote-install-live 2>/dev/null || :
+# GNOME Software asks for a password in its own box, which could be mistaken for the
+# installer's. Off in the live session only.
+systemctl --global mask gnome-software.service >/dev/null 2>&1 || :
+# The install is scripted, so skip the welcome window.
+rm -f ~liveuser/.config/autostart/org.fedoraproject.welcome-screen.desktop ~liveuser/.config/autostart/fedora-welcome.desktop
+hostnamectl set-hostname "$(sed -n 's/^LIVE_HOSTNAME=//p' /etc/remote-install/install.conf)" 2>/dev/null || :
+systemctl try-restart avahi-daemon.service || :
+for u in sshd.service remote-install-tunnel.service; do
+  systemctl cat "$u" >/dev/null 2>&1 || continue
+  systemctl enable "$u" >/dev/null 2>&1 || :
+  systemctl start --no-block "$u" || :
+done

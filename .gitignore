@@ -2,3 +2,4 @@ __pycache__/
 *.pyc
 agent-container/container.env
 agent-container/excludes
+remote-install/install.env
