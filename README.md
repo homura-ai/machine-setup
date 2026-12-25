@@ -14,8 +14,10 @@ Give this repo to a coding agent instead of running the scripts yourself. The
 agent looks at your actual machines, adapts the steps and fixes what breaks. The
 scripts cover the parts that should work the same way every time.
 
-1. Install the OS on the new machine. Tick disk encryption and use the same
-   username as on the old machine.
+1. Install the OS on the new machine, preferably
+   [with an installer the agent builds](#automate-the-os-install), which also
+   does step 2. By hand, tick disk encryption and use the same username as on the
+   old machine.
 2. Let the old machine in for the setup. On the new machine:
 
    ```bash
@@ -34,6 +36,35 @@ scripts cover the parts that should work the same way every time.
 
 Until step 7 below is done, agents on the old machine fully control the new one.
 Do not put personal data on it before then.
+
+### Automate the OS install
+
+Ask the agent on the old machine to make a USB installer that answers the
+installer's questions. You then boot it, confirm the disk to erase and type the
+encryption passphrase.
+
+- **Debian, for a machine only agents use:**
+  [agent-box-iso](https://github.com/homura-ai/agent-box-iso) builds one. It does
+  not encrypt the disk.
+- **Fedora:** the agent writes a kickstart file and adds it to the Fedora
+  Everything network-install ISO with `mkksiso` (package `lorax`). The
+  Workstation live ISO does not take a kickstart file. This route has not been
+  tested yet.
+
+What the agent must put in the Fedora kickstart file:
+
+- Encrypted btrfs, with no passphrase in the file, so the installer asks for it.
+- No preselected disk and no automatic erase. The person picks the disk.
+- The same username, hostname, time zone and keyboard as agreed, and the
+  Workstation packages.
+- In `%post`: turn on `sshd`, authorize the old machine's public key, and add
+  `/etc/sudoers.d/90-setup`. Step 7 of the rules removes these again.
+- No plain-text passwords, Wi-Fi keys or private keys. Use a password hash, and
+  treat the USB stick as private.
+
+The agent tests the installer in a virtual machine with an empty disk first. It
+asks before writing the USB stick, naming the exact device, because that erases
+the stick.
 
 ### Rules for the agent
 
