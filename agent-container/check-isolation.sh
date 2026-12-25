@@ -24,6 +24,10 @@ for t in "$@"; do
     if tcp "${t%:*}" "${t##*:}"; then bad "container reached $t"; else ok "LAN blocked: $t"; fi
 done
 (($#)) || echo 'note  no LAN address given; LAN block not tested'
-[[ $(in_c awk '$1==0{print $2; exit}' /proc/self/uid_map) != 0 ]] && ok 'container root is unprivileged on the host' || bad 'container is privileged'
-in_c findmnt -rno SOURCE,TARGET | grep -E '/home|/run/user' | grep -v tmpfs && bad 'host home or session mounted' || ok 'no host home or session mounted'
+root=$(in_c awk '$1==0{print $2; exit}' /proc/self/uid_map)
+if [[ $root =~ ^[1-9][0-9]*$ ]]; then ok 'container root is unprivileged on the host'; else bad 'container is privileged, or its ID map is unreadable'; fi
+mounts=$(in_c findmnt -rno SOURCE,TARGET)
+if [[ -z $mounts ]]; then bad 'could not list mounts'
+elif grep -E '/home|/run/user' <<<"$mounts" | grep -v tmpfs; then bad 'host home or session mounted'
+else ok 'no host home or session mounted'; fi
 exit $fail

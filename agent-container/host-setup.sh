@@ -58,6 +58,7 @@ fw --policy=agents-out --set-target=ACCEPT     # internet
 for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16; do
     fw --policy=agents-out --add-rich-rule="rule family=ipv4 destination address=$net reject"
 done
+fw --policy=agents-out --add-rich-rule="rule family=ipv6 destination address=::/0 reject"
 run sudo firewall-cmd --reload
 
 run sudo systemctl enable --now incus.socket incus.service incus-startup.service

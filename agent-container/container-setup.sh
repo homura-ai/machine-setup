@@ -11,11 +11,11 @@ id "$user" >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash "$user"
 usermod --add-subuids 524288-589823 --add-subgids 524288-589823 "$user"
 echo "$user ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/90-agent
 chmod 440 /etc/sudoers.d/90-agent
-home=$(getent passwd "$user" | cut -d: -f6)
-install -d -m 700 -o "$user" -g "$user" "$home/.ssh"
-touch "$home/.ssh/authorized_keys"
-grep -qxF "$key" "$home/.ssh/authorized_keys" || echo "$key" >> "$home/.ssh/authorized_keys"
-chown "$user:$user" "$home/.ssh/authorized_keys"; chmod 600 "$home/.ssh/authorized_keys"
-printf 'PasswordAuthentication no\nPermitRootLogin no\n' > /etc/ssh/sshd_config.d/10-agent.conf
-systemctl enable --now sshd
+# SSH_KEY has its own file, so a rerun replaces it and leaves the user's own keys alone.
+echo "$key" > /etc/ssh/agent_key
+chmod 644 /etc/ssh/agent_key
+printf '%s\n' 'PasswordAuthentication no' 'PermitRootLogin no' \
+    'AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/agent_key' > /etc/ssh/sshd_config.d/10-agent.conf
+systemctl enable sshd
+systemctl restart sshd
 loginctl enable-linger "$user"      # user services run without a login

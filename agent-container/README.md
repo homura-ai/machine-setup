@@ -14,13 +14,14 @@ corner, or a home server. Nothing here depends on which agents you run.
 | Internet | yes |
 | Your files, browser, desktop session | no, unless you share them |
 | This machine's network services | no (DHCP and DNS only) |
-| Private networks (LAN, tailnet addresses) | no |
+| Private IPv4 networks (LAN, tailnet addresses) and all IPv6 | no |
 | RAM | up to `MEMORY` |
 | CPU | all of it, but the desktop wins when busy |
 
 The container shares the host's kernel, so a kernel exploit could escape it.
 Use a virtual machine for code you believe is hostile. `KVM` and `GPU` each
-expose one more kernel interface. If you run Tailscale inside the container,
+expose one more kernel interface. LAN devices with public IPv4 addresses are not
+blocked. If you run Tailscale inside the container,
 agents can reach whatever your tailnet policy allows that node.
 
 ## Set up
@@ -49,11 +50,19 @@ cp excludes.example excludes
 ./copy-home.sh --size user@new-host 2222 excludes
 # new machine
 ./migration-port.sh agents open
-# old machine: copy while still working, then stop everything and copy again
+# old machine: copy while still working
 ./copy-home.sh user@new-host 2222 excludes
+# old machine: stop agents, apps and services, then make the final pass
+./copy-home.sh --final-dry-run user@new-host 2222 excludes
+./copy-home.sh --final user@new-host 2222 excludes
 # new machine
 ./migration-port.sh agents close
 ```
+
+`--final` deletes files in the container's home that no longer exist on the old
+machine, so stale database journals do not survive. Excluded paths are kept. Run
+it before you start using the container. The migration port stays open, also
+after a reboot, until you close it.
 
 `SSH_KEY` in `container.env` must be the old machine's public key for the copy.
 Private keys and credential files are copied unless you exclude them. Use the
