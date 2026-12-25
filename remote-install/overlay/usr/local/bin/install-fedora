@@ -186,8 +186,8 @@ do_install() {
   for p in $(lsblk -nrpo NAME "$TARGET" | tail -n +2); do
     swapoff "$p" 2>/dev/null || true
     # The live desktop may have mounted old partitions. Unmount them there too, not only in
-    # our own namespace. findmnt fails when nothing is mounted, which is the normal case.
-    while read -r mp; do nsenter -t 1 -m umount "$mp"; done < <(nsenter -t 1 -m findmnt -rno TARGET -S "$p" || true)
+    # our own namespace.
+    if nsenter -t 1 -m findmnt -S "$p" >/dev/null; then nsenter -t 1 -m umount --all-targets "$p"; fi
   done
   local sb=/sys/block/$(basename "$TARGET")
   if compgen -G "$sb/*/holders/*" >/dev/null || compgen -G "$sb/holders/*" >/dev/null; then
