@@ -11,6 +11,11 @@ __pycache__/
 # Belongs to the person, not the agents: move to the normal desktop account instead
 /.var/
 /.mozilla/
+/.config/mozilla/
+/.config/google-chrome/
+/.config/chromium/
+/.local/share/keyrings/
+/.steam
 /Music/
 /Pictures/
 /Videos/
