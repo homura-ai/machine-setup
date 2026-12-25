@@ -24,6 +24,9 @@ expose one more kernel interface. LAN devices with public IPv4 addresses are not
 blocked. If you run Tailscale inside the container,
 agents can reach whatever your tailnet policy allows that node.
 
+An agent can do all of this for you: see
+[Let an agent do it](../README.md#let-an-agent-do-it).
+
 ## Set up
 
 1. Install Fedora with **Encrypt my data** ticked. The container lives on the

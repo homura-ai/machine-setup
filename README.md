@@ -8,6 +8,63 @@ These are not tied to one person's setup. Settings live in `.env` files and
 exclude lists, so you can use one tool by itself, or adapt the set to a laptop,
 desktop or server. Keep your own `.env` and `excludes` files out of Git.
 
+## Let an agent do it
+
+Give this repo to a coding agent instead of running the scripts yourself. The
+agent looks at your actual machines, adapts the steps and fixes what breaks. The
+scripts cover the parts that should work the same way every time.
+
+1. Install the OS on the new machine. Tick disk encryption and use the same
+   username as on the old machine.
+2. Let the old machine in for the setup. On the new machine:
+
+   ```bash
+   sudo systemctl enable --now sshd
+   echo "$USER ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/90-setup
+   ```
+
+   On the old machine, `ssh-copy-id NEW_HOST` and enter your password once.
+3. On the old machine, tell an agent about your setup, for example:
+
+   > Set up NEW_HOST from this machine using
+   > https://github.com/homura-ai/machine-setup. Follow "Rules for the agent" in
+   > the README. I also use NEW_HOST myself, so keep agents in a container. They
+   > must not get my browser, games or chat apps. Leave out anything that can be
+   > downloaded again.
+
+Until step 7 below is done, agents on the old machine fully control the new one.
+Do not put personal data on it before then.
+
+### Rules for the agent
+
+1. Look before changing anything: OS, disk, memory, encryption, services and the
+   size of what would be copied. Say so early if it will not fit.
+2. Pick the path. If the person also uses the new machine, use
+   [`agent-container/`](agent-container/README.md). If it is only for agents, use
+   `setup-new-machine.sh`. Read a script and its dry run before running it.
+3. Agree on what agents must not see, then search the copy list for it. Browser
+   profiles, keyrings and game folders can sit in several places.
+4. With a container, run `check-isolation.sh` with a real LAN address. Copy
+   nothing until it passes.
+5. Copy while the old machine keeps working. Handle what a file copy misses:
+   packages, system services, Podman volumes, and databases in use. Test the
+   agent apps on the new machine without starting a login that is still active
+   on the old one.
+6. Ask before stopping anything on the old machine, switching over, deleting
+   data or spending money. The person does all sign-ins. Then stop everything on
+   the old machine, make the final copy and start the new one.
+7. Remove your own access: close the copy port, and on the new machine delete
+   your key from `~/.ssh/authorized_keys` and `/etc/sudoers.d/90-setup`, and turn
+   `sshd` off unless the person wants it. Check from the old machine that login
+   now fails.
+8. Keep the old machine intact until the person confirms the new one works.
+   Report what was tested, what was not, and how to undo each choice.
+
+Keep personal settings and copy lists out of this public repo. Send back fixes
+that would help other setups.
+
+## Tools
+
 | Tool | What it does |
 | --- | --- |
 | `setup-new-machine.sh` | Prepares a Fedora workstation from an existing one over SSH. |
@@ -19,7 +76,7 @@ desktop or server. Keep your own `.env` and `excludes` files out of Git.
 | `journal-archive/` | Keeps the output of your own user services after the journal rotates. |
 | `gnome/` | Example GNOME preferences in dconf format. |
 
-## Move to a new machine
+## Move to a new machine by script
 
 Run `setup-new-machine.sh` on the old machine. It checks the new machine's
 user and Fedora version and verifies that agents and proxies are stopped.
