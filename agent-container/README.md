@@ -68,7 +68,8 @@ after a reboot, until you close it.
 Private keys and credential files are copied unless you exclude them. Use the
 same username so absolute paths stay valid. Reflinked copies become full
 copies, so the result can be larger than the old disk usage. Packages and files
-outside the home folder are not copied. Stop agents and services on the old
+outside the home folder are not copied. Move rootless Podman data with
+`podman volume export` and `podman volume import`. Stop agents and services on the old
 machine before starting them in the container.
 
 ## Tested

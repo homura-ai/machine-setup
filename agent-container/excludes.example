@@ -16,6 +16,8 @@ __pycache__/
 /Videos/
 /.local/share/Steam/
 /.local/share/flatpak/
+# Rootless Podman storage has file owners a plain copy cannot keep; export volumes instead
+/.local/share/containers/
 # The container keeps its own
 /.ssh/authorized_keys
 # Sign in again on the new machine; never run one login on two machines
