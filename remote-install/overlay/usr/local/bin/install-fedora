@@ -21,9 +21,9 @@ T=/mnt/remote-install-target
 CONF=/etc/remote-install/install.conf
 MAPPER=remote-install-root
 
-# A private mount namespace, so no other service can keep the new disk busy.
+# Our own mount namespace, so no other service can keep the new disk busy.
 if [[ -z ${RI_NAMESPACE:-} && $(id -u) == 0 ]]; then
-  RI_NAMESPACE=1 exec unshare --mount --propagation private "$0" "$@"
+  RI_NAMESPACE=1 exec unshare --mount --propagation slave "$0" "$@"
 fi
 
 MODE="" EXPECT_SERIAL="" PWFILE="" PHRASEFILE=""
@@ -115,9 +115,8 @@ ask_secret() {   # sets SECRET from a dialog on the live desktop. Args: TITLE TE
   local uid rt wl out p1 p2 i; uid=$(id -u liveuser); rt=/run/user/$uid
   wl=$(cd "$rt" 2>/dev/null && ls -d wayland-? 2>/dev/null | head -1 || true)
   local as=(sudo -u liveuser env XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY="${wl:-wayland-0}" DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS="unix:path=$rt/bus")
-  # Bring the desktop to the front, in case the login screen is showing.
-  i=$(loginctl list-sessions --no-legend | awk '$3 == "liveuser" && $4 == "seat0" {print $1; exit}')
-  [[ -z $i ]] || loginctl activate "$i" || true
+  pkill -u liveuser -x zenity || true      # left over from an interrupted run
+  /usr/local/bin/remote-install-status --front || true
   for i in 1 2 3; do
     echo ">>> Waiting for the person to fill in '$1' on the new machine's screen (attempt $i/3)..."
     out=$("${as[@]}" zenity --forms --timeout=900 --title="$1" --text="$2" \
@@ -186,8 +185,9 @@ do_install() {
   local p
   for p in $(lsblk -nrpo NAME "$TARGET" | tail -n +2); do
     swapoff "$p" 2>/dev/null || true
-    # findmnt fails when nothing is mounted, which is the normal case.
-    while read -r mp; do umount "$mp"; done < <(findmnt -rno TARGET -S "$p" || true)
+    # The live desktop may have mounted old partitions. Unmount them there too, not only in
+    # our own namespace. findmnt fails when nothing is mounted, which is the normal case.
+    while read -r mp; do nsenter -t 1 -m umount "$mp"; done < <(nsenter -t 1 -m findmnt -rno TARGET -S "$p" || true)
   done
   local sb=/sys/block/$(basename "$TARGET")
   if compgen -G "$sb/*/holders/*" >/dev/null || compgen -G "$sb/holders/*" >/dev/null; then
