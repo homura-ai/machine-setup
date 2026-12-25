@@ -30,6 +30,7 @@ FEDORA_PATH=pub/fedora/linux/releases/$REL/Workstation/x86_64/iso
 OUT_ISO=$OUT/Fedora-$REL-remote-install.iso
 B=$OUT/base TOOLS=$OUT/tools-rpm W=$OUT/work
 umask 022
+mkdir -p "$OUT"; chmod 700 "$OUT"      # what follows holds private SSH keys
 mkdir -p "$B" "$TOOLS" "$W"
 need_space() { local a; a=$(df --output=avail -BG "$OUT" | tail -1 | tr -dc 0-9); [[ $a -ge $1 ]] || die "need ${1}G free in $OUT, have ${a}G"; }
 
@@ -141,7 +142,7 @@ tool xorriso -indev "$B/$BASE_NAME" -outdev "$OUT_ISO" -boot_image any replay \
   -map rootfs.erofs /LiveOS/squashfs.img -map grub.cfg /boot/grub2/grub.cfg > xorriso.log 2>&1 || { tail -5 xorriso.log; die "xorriso failed"; }
 tool implantisomd5 --force "$OUT_ISO" >/dev/null
 tool checkisomd5 "$OUT_ISO" >/dev/null 2>&1 || die "checkisomd5 failed"
-chmod 600 "$OUT_ISO"      # holds the live system's private host key
+chmod 600 "$OUT_ISO"
 (cd "$OUT" && sha256sum "$(basename "$OUT_ISO")" | tee "$OUT_ISO.sha256")
 [[ -n ${KEEP_WORK:-} ]] || rm -rf "$W"
 
@@ -150,7 +151,7 @@ if [[ -n $TUNNEL ]]; then
   cat <<EOF
 
 Allow the tunnel key on the server, in the authorized_keys file of ${TUNNEL%@*}:
-  restrict,port-forwarding,permitlisten="127.0.0.1:$TUNNEL_PORT",command="/bin/false" $(cat "$KEYS/tunnel_ed25519.pub")
+  restrict,port-forwarding,permitlisten="127.0.0.1:$TUNNEL_PORT",permitopen="127.0.0.1:1",command="/bin/false" $(cat "$KEYS/tunnel_ed25519.pub")
 Pin the live system on this machine (~/.ssh/known_hosts):
   [127.0.0.1]:$TUNNEL_PORT $HOSTKEY
 Connect:  ssh -J $TUNNEL -p $TUNNEL_PORT liveuser@127.0.0.1

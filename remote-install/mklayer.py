@@ -2,15 +2,14 @@
 """Build a tar layer for `mkfs.erofs --incremental=data --tar=f`, without root.
 
 Walks a staging directory (files laid out at their target paths) and writes a
-PAX tar where every entry is owned by root (or as overridden), keeps the staged
+PAX tar where every entry is owned by root, keeps the staged
 mode, and carries an explicit security.selinux label computed from the BASE
 image's file_contexts. Parent directories that are symlinks in the base image
 (e.g. /lib -> usr/lib, /usr/sbin -> bin) are resolved so the layer never
 replaces a base symlink with a directory. Directories that already exist in
 the base get no entry, so their metadata is untouched.
 
-usage: mklayer.py --stage DIR --base-root MNT --out layer.tar [--meta FILE]
-  --meta: lines "path mode uid gid" overriding staged metadata (octal mode).
+usage: mklayer.py --stage DIR --base-root MNT --out layer.tar
 """
 import argparse
 import os
@@ -53,20 +52,11 @@ def main():
     ap.add_argument("--stage", required=True)
     ap.add_argument("--base-root", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--meta")
-    ap.add_argument("--fc", help="file_contexts (default: base image's targeted policy)")
     a = ap.parse_args()
 
-    fc = a.fc or os.path.join(a.base_root, "etc/selinux/targeted/contexts/files/file_contexts")
+    fc = os.path.join(a.base_root, "etc/selinux/targeted/contexts/files/file_contexts")
     if not os.path.isfile(fc):
         sys.exit(f"mklayer: file_contexts not found: {fc}")
-    meta = {}
-    if a.meta:
-        for line in open(a.meta):
-            line = line.split("#", 1)[0].split()
-            if line:
-                meta[line[0]] = (int(line[1], 8), int(line[2]), int(line[3]))
-
     entries = []
     for dirpath, dirnames, filenames in os.walk(a.stage):
         dirnames.sort()
@@ -127,8 +117,6 @@ def main():
                 emitted_dirs.add(target)
             ti = tarfile.TarInfo(target.lstrip("/"))
             mode, uid, gid = stat.S_IMODE(st.st_mode), 0, 0
-            if rel in meta:
-                mode, uid, gid = meta[rel]
             ti.mode, ti.uid, ti.gid = mode, uid, gid
             ti.uname = ti.gname = "root" if uid == 0 else ""
             ti.mtime = int(st.st_mtime)

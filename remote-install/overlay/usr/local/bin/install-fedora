@@ -175,13 +175,19 @@ do_install() {
   [[ -n $OLD_ENFORCE ]] && setenforce 0
   trap cleanup_mounts EXIT
 
+  # The person may have plugged something in while the boxes were open.
+  local before=$TARGET
+  resolve_target
+  [[ $TARGET == "$before" ]] || die "the target disk changed from $before to $TARGET; nothing was changed"
+
   step "Releasing anything that uses $TARGET"
   if mountpoint -q "$T"; then umount -R "$T"; fi
   if [[ -e /dev/mapper/$MAPPER ]]; then cryptsetup close "$MAPPER"; fi
   local p
   for p in $(lsblk -nrpo NAME "$TARGET" | tail -n +2); do
     swapoff "$p" 2>/dev/null || true
-    findmnt -rno TARGET -S "$p" | while read -r mp; do umount "$mp"; done
+    # findmnt fails when nothing is mounted, which is the normal case.
+    while read -r mp; do umount "$mp"; done < <(findmnt -rno TARGET -S "$p" || true)
   done
   local sb=/sys/block/$(basename "$TARGET")
   if compgen -G "$sb/*/holders/*" >/dev/null || compgen -G "$sb/holders/*" >/dev/null; then

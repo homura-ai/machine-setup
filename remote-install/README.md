@@ -21,7 +21,7 @@ signed boot files alone, so Secure Boot keeps working. At the end it prints how 
 live system's host key and how to connect.
 
 If the machines are not on the same network, set `TUNNEL` to a server both can reach. The live
-system then opens a reverse SSH tunnel there, with a key that can do nothing else.
+system then opens a reverse SSH tunnel there. `build.sh` prints the line that limits its key to that.
 
 Write `/var/tmp/remote-install/Fedora-*-remote-install.iso` to a USB stick with Fedora Media
 Writer. **That erases the stick.** Treat it as private: it holds the live system's host key and,
@@ -52,7 +52,10 @@ ssh -p 2224 liveuser@127.0.0.1          # install as in TASK.md, serial TESTNVME
 ./test-vm.sh type my-passphrase
 ```
 
-TESTED_PLACEHOLDER
+Tested this way on Fedora 45, with Secure Boot: installing over existing Windows and Linux
+partitions, the password boxes, refusing a wrong serial or a USB disk plugged in at any point
+before erasing, and starting the encrypted system. Not tested: this version on a real laptop,
+Wi-Fi, SATA disks and `TUNNEL`.
 
 ## Files
 

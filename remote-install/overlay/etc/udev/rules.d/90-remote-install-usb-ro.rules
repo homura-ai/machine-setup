@@ -1,3 +1,3 @@
 # Live system only: force every USB disk read-only. install-fedora deletes this file
 # from the installed system.
-ACTION=="add|change", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", PROGRAM=="/usr/bin/grep -qw rd.live.image /proc/cmdline", RUN+="/usr/bin/blockdev --setro $devnode"
+ACTION=="add|change", SUBSYSTEM=="block", SUBSYSTEMS=="usb", PROGRAM=="/usr/bin/grep -qw rd.live.image /proc/cmdline", RUN+="/usr/bin/blockdev --setro $devnode"
