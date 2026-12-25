@@ -1,2 +1,4 @@
 __pycache__/
 *.pyc
+agent-container/container.env
+agent-container/excludes

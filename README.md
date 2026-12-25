@@ -4,9 +4,14 @@ Tools for moving an agent workstation (Claude Code, Codex, T3 Code, CLIProxyAPI
 and one project repo) to a fresh Fedora machine, and for stopping or containing
 agents on it. Each piece stands alone.
 
+These are not tied to one person's setup. Settings live in `.env` files and
+exclude lists, so you can use one tool by itself, or adapt the set to a laptop,
+desktop or server. Keep your own `.env` and `excludes` files out of Git.
+
 | Tool | What it does |
 | --- | --- |
 | `setup-new-machine.sh` | Prepares a Fedora workstation from an existing one over SSH. |
+| `agent-container/` | Isolates agents in a system container on a machine you also use yourself, and moves an existing agent home into it. |
 | `killall/` | Points to the standalone agents-killall tool and documents its config. |
 | `spawn-cap/` | Limits concurrent agent runs per thread subtree through a Claude Code or Codex hook. |
 | `t3-load-build/` | Loads a staged T3 Code build and rolls back if startup or a configured wake message fails. |
